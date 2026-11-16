@@ -42,8 +42,8 @@ export async function verifyAndDeductQuota(
       };
     }
 
-    // 0.1 Private Beta Gatekeeper: Block non-admins during private beta
-    const isPrivateBeta = process.env.NEXT_PUBLIC_PRIVATE_BETA !== "false";
+    // 0.1 Private Beta Gatekeeper (Disabled for Public Launch)
+    const isPrivateBeta = process.env.NEXT_PUBLIC_PRIVATE_BETA === "true";
     if (isPrivateBeta && !isUserAdmin(user?.email)) {
       return {
         allowed: false,
@@ -114,7 +114,7 @@ export async function verifyAndDeductQuota(
         isGuest: true,
         remaining: 0,
         reason: "GUEST_LIMIT_REACHED",
-        message: "You've reached the free guest limit (3/3 runs). Sign in with Google to get 10 free daily credits!",
+        message: "You've reached the free guest limit (10/10 runs). Sign in with Google to get more daily credits!",
       };
     }
 
@@ -130,7 +130,7 @@ export async function verifyAndDeductQuota(
     console.error("verifyAndDeductQuota fatal error:", err);
     // Dev fallback
     if (process.env.NODE_ENV === "development") {
-      return { allowed: true, isGuest: true, remaining: 3 };
+      return { allowed: true, isGuest: true, remaining: 10 };
     }
     return {
       allowed: false,

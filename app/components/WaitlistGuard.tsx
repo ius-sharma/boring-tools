@@ -50,19 +50,22 @@ export default function WaitlistGuard() {
   const isToolPage = Boolean(currentTool);
   const isAuthorizedAdmin = isAdmin || hasLocalBypass;
 
+  // Check if private beta / waitlist mode is active (defaults to false for public launch)
+  const isWaitlistActive = process.env.NEXT_PUBLIC_PRIVATE_BETA === "true";
+
   // Prevent background scrolling while modal is open
   useEffect(() => {
-    if (isToolPage && !isAuthorizedAdmin && !loading) {
+    if (isWaitlistActive && isToolPage && !isAuthorizedAdmin && !loading) {
       const originalOverflow = document.body.style.overflow;
       document.body.style.overflow = "hidden";
       return () => {
         document.body.style.overflow = originalOverflow;
       };
     }
-  }, [isToolPage, isAuthorizedAdmin, loading]);
+  }, [isWaitlistActive, isToolPage, isAuthorizedAdmin, loading]);
 
-  // If not a tool page or tool not found, don't render anything
-  if (!currentTool) {
+  // If waitlist mode is turned off, or not a tool page, don't block anything
+  if (!isWaitlistActive || !currentTool) {
     return null;
   }
 
