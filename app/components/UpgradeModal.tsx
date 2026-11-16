@@ -59,7 +59,7 @@ export default function UpgradeModal() {
           <div className="mb-6">
             <h2 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
               {isGuest
-                ? "Guest trial limit reached (3/3)"
+                ? "Guest trial limit reached (10/10)"
                 : "Daily free credits exhausted (10/10)"}
             </h2>
             <p className="text-sm text-slate-600 mt-2 leading-relaxed">

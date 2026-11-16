@@ -19,7 +19,7 @@ export async function GET(req: NextRequest) {
         credits: {
           creditsBalance: guestCheck.remaining,
           bonusCredits: 0,
-          dailyQuotaLimit: 3,
+          dailyQuotaLimit: 10,
           totalAvailable: guestCheck.remaining,
           isPro: false,
           isGuest: true,

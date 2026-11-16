@@ -65,10 +65,10 @@ interface AuthContextValue {
 }
 
 const defaultCredits: CreditsState = {
-  creditsBalance: 3,
+  creditsBalance: 10,
   bonusCredits: 0,
-  dailyQuotaLimit: 3,
-  totalAvailable: 3,
+  dailyQuotaLimit: 10,
+  totalAvailable: 10,
   isPro: false,
   isGuest: true,
 };

@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { Redis } from "@upstash/redis";
 import crypto from "crypto";
 
-const MAX_GUEST_RUNS_PER_DAY = 3;
+const MAX_GUEST_RUNS_PER_DAY = 10;
 
 // In-Memory Fallback store for local dev or when Redis is not configured
 const memoryStore = new Map<string, { count: number; expiresAt: number }>();
