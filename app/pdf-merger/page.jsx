@@ -119,6 +119,7 @@ export default function PdfMerger() {
 
   const [files, setFiles] = useState([]);
   const [isDragging, setIsDragging] = useState(false);
+  const [draggedIndex, setDraggedIndex] = useState(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isLoadingPages, setIsLoadingPages] = useState(false);
   const [error, setError] = useState("");
@@ -308,6 +309,22 @@ export default function PdfMerger() {
     });
   };
 
+  const handleCardDragStart = (e, index) => {
+    setDraggedIndex(index);
+    e.dataTransfer.effectAllowed = "move";
+  };
+
+  const handleCardDragOver = (e, index) => {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+  };
+
+  const handleCardDrop = (e, targetIndex) => {
+    e.preventDefault();
+    if (draggedIndex === null || draggedIndex === targetIndex) return;
+    moveItem(draggedIndex, targetIndex);
+    setDraggedIndex(null);
+  };
 
   const removeFileAtIndex = (index) => {
     setFiles((prev) => {
@@ -880,15 +897,31 @@ export default function PdfMerger() {
                         return (
                           <div
                             key={entry.id}
-                            className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition hover:border-slate-300"
+                            draggable
+                            onDragStart={(e) => handleCardDragStart(e, index)}
+                            onDragOver={(e) => handleCardDragOver(e, index)}
+                            onDrop={(e) => handleCardDrop(e, index)}
+                            className={`flex flex-col gap-3 rounded-2xl border transition shadow-sm hover:border-slate-300 ${
+                              draggedIndex === index
+                                ? "border-amber-400 bg-amber-50/50 opacity-60"
+                                : "border-slate-200 bg-white"
+                            } p-4`}
                           >
                             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                               {/* File Info with Minimal Thumbnail */}
                               <div className="flex items-center gap-3 min-w-0 flex-1">
-                                {/* Sequence Number */}
-                                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-amber-100 text-xs font-bold text-amber-800">
-                                  {index + 1}
-                                </span>
+                                {/* Drag Handle & Sequence Number */}
+                                <div
+                                  className="flex items-center gap-1 text-slate-400 cursor-grab active:cursor-grabbing"
+                                  title="Drag to reorder"
+                                >
+                                  <svg className="h-4 w-4 text-slate-400" viewBox="0 0 24 24" fill="currentColor">
+                                    <path d="M9 5a1.5 1.5 0 11-3 0 1.5 1.5 0 013 0zm0 7a1.5 1.5 0 11-3 0 1.5 1.5 0 013 0zm0 7a1.5 1.5 0 11-3 0 1.5 1.5 0 013 0zm9-14a1.5 1.5 0 11-3 0 1.5 1.5 0 013 0zm0 7a1.5 1.5 0 11-3 0 1.5 1.5 0 013 0zm0 7a1.5 1.5 0 11-3 0 1.5 1.5 0 013 0z" />
+                                  </svg>
+                                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-amber-100 text-xs font-bold text-amber-800">
+                                    {index + 1}
+                                  </span>
+                                </div>
 
                                 {/* Thumbnail Trigger */}
                                 <button
@@ -1023,6 +1056,36 @@ export default function PdfMerger() {
                       })}
                     </div>
 
+                    {/* Compact Persistent Drag & Drop Zone */}
+                    <div
+                      onDragEnter={(e) => {
+                        e.preventDefault();
+                        setIsDragging(true);
+                      }}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setIsDragging(true);
+                      }}
+                      onDragLeave={() => setIsDragging(false)}
+                      onDrop={handleDrop}
+                      className={`rounded-2xl border-2 border-dashed p-4 text-center transition ${
+                        isDragging ? "border-amber-400 bg-amber-50/80" : "border-slate-200 bg-slate-50/60 hover:bg-slate-50 hover:border-slate-300"
+                      }`}
+                    >
+                      <div className="flex items-center justify-center gap-2 text-xs font-semibold text-slate-600">
+                        <svg className="h-4 w-4 text-amber-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 4v16m8-8H4" />
+                        </svg>
+                        <span>Drop more PDF files here, or</span>
+                        <button
+                          type="button"
+                          onClick={() => additionalFileInputRef.current?.click()}
+                          className="font-bold text-amber-700 underline hover:text-amber-800 cursor-pointer"
+                        >
+                          browse files
+                        </button>
+                      </div>
+                    </div>
 
                     {/* Output File Name Setting */}
                     <div className="rounded-2xl border border-slate-200 bg-white p-4">
@@ -1163,6 +1226,16 @@ export default function PdfMerger() {
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
                         </svg>
                         Download Again
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => window.open(downloadUrl, "_blank")}
+                        className="inline-flex w-full items-center justify-center gap-2 rounded-2xl border border-amber-300 bg-amber-50 px-5 py-2.5 text-xs font-bold text-amber-900 transition hover:bg-amber-100 cursor-pointer"
+                      >
+                        <svg className="w-4 h-4 text-amber-700" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
+                        </svg>
+                        Preview in New Tab
                       </button>
                     </div>
                   )}
