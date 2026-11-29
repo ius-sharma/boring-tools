@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { PDFDocument } from "pdf-lib";
+import { PDFDocument, degrees } from "pdf-lib";
 
 let pdfWorkerConfigured = false;
 async function loadPdfJs() {
@@ -161,11 +161,44 @@ export default function PdfMerger() {
     }, 0);
   }, [files]);
 
+  const hasEncryptedFiles = useMemo(
+    () => files.some((f) => f.isEncrypted),
+    [files]
+  );
+
   const loadPdfMetadata = async (file) => {
     try {
       const arrayBuffer = await file.arrayBuffer();
-      const pdfDoc = await PDFDocument.load(arrayBuffer, { ignoreEncryption: true });
-      const pageCount = pdfDoc.getPageCount();
+      let pdfDoc;
+      let isEncrypted = false;
+      let encryptionError = "";
+
+      try {
+        pdfDoc = await PDFDocument.load(arrayBuffer, { ignoreEncryption: false });
+      } catch (checkErr) {
+        if (
+          checkErr &&
+          (checkErr.message?.toLowerCase().includes("encrypt") ||
+            checkErr.message?.toLowerCase().includes("password"))
+        ) {
+          isEncrypted = true;
+          encryptionError = "Password protected PDF. Please unlock it before merging.";
+        } else {
+          pdfDoc = await PDFDocument.load(arrayBuffer, { ignoreEncryption: true });
+        }
+      }
+
+      if (isEncrypted) {
+        return {
+          pageCount: 0,
+          arrayBuffer,
+          thumbnailUrl: null,
+          isEncrypted: true,
+          encryptionError,
+        };
+      }
+
+      const pageCount = pdfDoc ? pdfDoc.getPageCount() : 1;
 
       // Render 1st-page thumbnail asynchronously for glance
       let thumbnailUrl = null;
@@ -179,12 +212,16 @@ export default function PdfMerger() {
         pageCount,
         arrayBuffer,
         thumbnailUrl,
+        isEncrypted: false,
+        encryptionError: "",
       };
     } catch {
       return {
         pageCount: 1,
         arrayBuffer: null,
         thumbnailUrl: null,
+        isEncrypted: false,
+        encryptionError: "",
       };
     }
   };
@@ -216,15 +253,20 @@ export default function PdfMerger() {
             pageThumbnails: meta.thumbnailUrl ? { 1: meta.thumbnailUrl } : {},
             excludedPages: [],
             pageRange: "all",
+            pageRotations: {},
+            isEncrypted: meta.isEncrypted,
+            encryptionError: meta.encryptionError,
           };
         })
       );
 
       setFiles((prev) => {
         const combined = isAppend ? [...prev, ...newEntries] : newEntries;
-        if (!customOutputName && combined.length > 0) {
-          const firstBase = getBaseName(combined[0].file.name);
-          const suffix = combined.length === 1 ? "-cleaned.pdf" : "-merged.pdf";
+        const firstBase = combined[0]?.file ? getBaseName(combined[0].file.name) : "document";
+        const suffix = combined.length === 1 ? "-cleaned.pdf" : "-merged.pdf";
+
+        // Auto-update filename if empty or if currently matching default generated naming
+        if (!customOutputName || /-(cleaned|merged)\.pdf$/i.test(customOutputName)) {
           setCustomOutputName(`${firstBase}${suffix}`);
         }
         return combined;
@@ -265,6 +307,7 @@ export default function PdfMerger() {
       return copy;
     });
   };
+
 
   const removeFileAtIndex = (index) => {
     setFiles((prev) => {
@@ -333,6 +376,52 @@ export default function PdfMerger() {
     );
   };
 
+  const rotatePage = (entryId, pageNum) => {
+    setFiles((prev) =>
+      prev.map((entry) => {
+        if (entry.id !== entryId) return entry;
+        const currentRot = entry.pageRotations?.[pageNum] || 0;
+        const nextRot = (currentRot + 90) % 360;
+        return {
+          ...entry,
+          pageRotations: {
+            ...(entry.pageRotations || {}),
+            [pageNum]: nextRot,
+          },
+        };
+      })
+    );
+  };
+
+  const rotateAllPages = (entryId) => {
+    setFiles((prev) =>
+      prev.map((entry) => {
+        if (entry.id !== entryId) return entry;
+        const nextRotations = { ...(entry.pageRotations || {}) };
+        for (let p = 1; p <= entry.pageCount; p++) {
+          const cur = nextRotations[p] || 0;
+          nextRotations[p] = (cur + 90) % 360;
+        }
+        return {
+          ...entry,
+          pageRotations: nextRotations,
+        };
+      })
+    );
+  };
+
+  const resetRotations = (entryId) => {
+    setFiles((prev) =>
+      prev.map((entry) => {
+        if (entry.id !== entryId) return entry;
+        return {
+          ...entry,
+          pageRotations: {},
+        };
+      })
+    );
+  };
+
   const includeAllPages = (entryId) => {
     setFiles((prev) =>
       prev.map((entry) => {
@@ -363,6 +452,50 @@ export default function PdfMerger() {
         return {
           ...entry,
           excludedPages: nextExcluded,
+          pageRange: pageListToRangeString(included, entry.pageCount),
+        };
+      })
+    );
+  };
+
+  const keepOddPages = (entryId) => {
+    setFiles((prev) =>
+      prev.map((entry) => {
+        if (entry.id !== entryId) return entry;
+        const excluded = [];
+        const included = [];
+        for (let i = 1; i <= entry.pageCount; i++) {
+          if (i % 2 === 0) {
+            excluded.push(i);
+          } else {
+            included.push(i);
+          }
+        }
+        return {
+          ...entry,
+          excludedPages: excluded,
+          pageRange: pageListToRangeString(included, entry.pageCount),
+        };
+      })
+    );
+  };
+
+  const keepEvenPages = (entryId) => {
+    setFiles((prev) =>
+      prev.map((entry) => {
+        if (entry.id !== entryId) return entry;
+        const excluded = [];
+        const included = [];
+        for (let i = 1; i <= entry.pageCount; i++) {
+          if (i % 2 !== 0) {
+            excluded.push(i);
+          } else {
+            included.push(i);
+          }
+        }
+        return {
+          ...entry,
+          excludedPages: excluded,
           pageRange: pageListToRangeString(included, entry.pageCount),
         };
       })
@@ -504,6 +637,11 @@ export default function PdfMerger() {
       return;
     }
 
+    if (hasEncryptedFiles) {
+      setError("One or more PDF files are password-protected. Please remove encryption before merging.");
+      return;
+    }
+
     if (totalKeptPages === 0) {
       setError("All pages are excluded! Please keep at least 1 page to export.");
       return;
@@ -537,7 +675,15 @@ export default function PdfMerger() {
 
         if (pageIndicesToCopy.length > 0) {
           const copiedPages = await mergedPdf.copyPages(sourcePdf, pageIndicesToCopy);
-          copiedPages.forEach((page) => mergedPdf.addPage(page));
+          copiedPages.forEach((page, idx) => {
+            const origPageNum = pageIndicesToCopy[idx] + 1;
+            const addedRotation = entry.pageRotations?.[origPageNum] || 0;
+            if (addedRotation) {
+              const currentAngle = page.getRotation().angle;
+              page.setRotation(degrees((currentAngle + addedRotation) % 360));
+            }
+            mergedPdf.addPage(page);
+          });
           totalPagesCombined += copiedPages.length;
         }
       }
@@ -580,11 +726,27 @@ export default function PdfMerger() {
     }
   };
 
-  const canProcess = files.length >= 1 && totalKeptPages > 0 && !isProcessing && !isLoadingPages;
+  const canProcess =
+    files.length >= 1 &&
+    totalKeptPages > 0 &&
+    !hasEncryptedFiles &&
+    !isProcessing &&
+    !isLoadingPages;
+
   const currentManagingEntry = files.find((f) => f.id === managingEntryId);
 
   return (
-    <main className="min-h-screen bg-gradient-to-b from-slate-50 via-white to-amber-50/70 px-4 py-6 sm:px-6 lg:px-8">
+    <main
+      onDragEnter={(e) => {
+        e.preventDefault();
+        setIsDragging(true);
+      }}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDragging(true);
+      }}
+      className="min-h-screen bg-gradient-to-b from-slate-50 via-white to-amber-50/70 px-4 py-6 sm:px-6 lg:px-8"
+    >
       <section className="mx-auto flex w-full max-w-5xl flex-col gap-6 sm:gap-8">
         <div className="overflow-hidden rounded-[2rem] border border-slate-200 bg-white/95 p-5 shadow-[0_20px_60px_rgba(15,23,42,0.08)] backdrop-blur sm:p-8 lg:p-10">
           <div className="flex flex-col gap-8">
@@ -600,7 +762,7 @@ export default function PdfMerger() {
                 Merge PDFs & Delete Pages
               </h1>
               <p className="mx-auto mt-3 max-w-2xl text-sm leading-relaxed text-slate-600 sm:text-base">
-                Combine multiple PDFs or clean up single documents. Visually delete unwanted pages with one click, arrange document sequence, and export right in your browser.
+                Combine multiple PDFs or clean up single documents. Visually delete unwanted pages, rotate orientations, drag to reorder documents, and export 100% in your browser.
               </p>
             </div>
 
@@ -639,7 +801,7 @@ export default function PdfMerger() {
                       <div className="min-w-0">
                         <p className="text-base font-bold text-slate-900">Drop your PDF files here</p>
                         <p className="mx-auto mt-1 max-w-md text-sm leading-relaxed text-slate-500 break-words">
-                          Upload 1 or more PDF documents. You can delete specific pages visually and merge files seamlessly.
+                          Upload 1 or more PDF documents. You can delete specific pages visually, rotate pages, and merge files seamlessly.
                         </p>
                       </div>
 
@@ -713,6 +875,7 @@ export default function PdfMerger() {
                         const keptIndices = parsePageRanges(entry.pageRange, entry.pageCount);
                         const keptCount = keptIndices.length;
                         const excludedCount = entry.pageCount - keptCount;
+                        const hasRotations = Object.values(entry.pageRotations || {}).some((r) => r > 0);
 
                         return (
                           <div
@@ -731,7 +894,7 @@ export default function PdfMerger() {
                                 <button
                                   type="button"
                                   onClick={() => openPageManager(entry.id)}
-                                  title="Click to visually manage/delete pages"
+                                  title="Click to visually manage/delete/rotate pages"
                                   className="group relative flex h-14 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-slate-50 shadow-xs transition hover:scale-105 hover:border-amber-400 focus:outline-none cursor-pointer"
                                 >
                                   {entry.thumbnailUrl ? (
@@ -740,7 +903,10 @@ export default function PdfMerger() {
                                       <img
                                         src={entry.thumbnailUrl}
                                         alt={`Preview of ${entry.file.name}`}
-                                        className="h-full w-full object-cover object-top"
+                                        style={{
+                                          transform: `rotate(${entry.pageRotations?.[1] || 0}deg)`,
+                                        }}
+                                        className="h-full w-full object-cover object-top transition"
                                       />
                                       <div className="absolute inset-0 flex items-center justify-center bg-slate-900/50 opacity-0 transition group-hover:opacity-100">
                                         <svg className="h-4 w-4 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -766,7 +932,11 @@ export default function PdfMerger() {
                                   <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
                                     <span className="font-semibold text-slate-600">{formatBytes(entry.file.size)}</span>
                                     <span>•</span>
-                                    {keptCount === entry.pageCount ? (
+                                    {entry.isEncrypted ? (
+                                      <span className="inline-flex items-center gap-1 rounded-md bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-700 border border-rose-200">
+                                        🔒 Encrypted / Password Protected
+                                      </span>
+                                    ) : keptCount === entry.pageCount ? (
                                       <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 border border-emerald-200">
                                         ✓ All {entry.pageCount} pages included
                                       </span>
@@ -777,6 +947,11 @@ export default function PdfMerger() {
                                     ) : (
                                       <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-800 border border-amber-200">
                                         ✂ {keptCount} of {entry.pageCount} kept ({excludedCount} deleted)
+                                      </span>
+                                    )}
+                                    {hasRotations && (
+                                      <span className="inline-flex items-center gap-1 rounded-md bg-sky-50 px-2 py-0.5 text-[11px] font-bold text-sky-800 border border-sky-200">
+                                        ↻ Rotated pages
                                       </span>
                                     )}
                                   </div>
@@ -848,6 +1023,7 @@ export default function PdfMerger() {
                       })}
                     </div>
 
+
                     {/* Output File Name Setting */}
                     <div className="rounded-2xl border border-slate-200 bg-white p-4">
                       <label className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
@@ -903,7 +1079,9 @@ export default function PdfMerger() {
                           d="M8 7v8a2 2 0 002 2h6M8 7V5a2 2 0 012-2h4.586a1 1 0 01.707.293l4.414 4.414a1 1 0 01.293.707V15a2 2 0 01-2 2h-2M8 7H6a2 2 0 00-2 2v10a2 2 0 002 2h8a2 2 0 002-2v-2"
                         />
                       </svg>
-                      {files.length <= 1
+                      {files.length === 0
+                        ? "Select PDF Files to Merge"
+                        : files.length === 1
                         ? `Save Cleaned PDF (${totalKeptPages} pages)`
                         : `Merge ${files.length} PDFs (${totalKeptPages} pages)`}
                     </>
@@ -921,18 +1099,18 @@ export default function PdfMerger() {
                   <div className="mt-4 space-y-3 text-sm leading-relaxed text-slate-200">
                     <div className="rounded-2xl bg-white/5 p-4 backdrop-blur-sm">
                       <p className="font-semibold text-white">1. Add PDF Document(s)</p>
-                      <p className="mt-1 text-xs text-slate-300">Upload 1 file to delete pages, or 2+ files to combine them.</p>
+                      <p className="mt-1 text-xs text-slate-300">Upload 1 file to delete/rotate pages, or 2+ files to combine them.</p>
                     </div>
                     <div className="rounded-2xl bg-white/5 p-4 backdrop-blur-sm">
-                      <p className="font-semibold text-white">2. Visually Delete Pages</p>
+                      <p className="font-semibold text-white">2. Manage & Rotate Pages</p>
                       <p className="mt-1 text-xs text-slate-300">
-                        Click &quot;Manage Pages&quot; to see thumbnails of all pages. Click any page to exclude or restore it.
+                        Click &quot;Manage Pages&quot; to delete unwanted pages, rotate orientations (90°, 180°), or filter odd/even pages.
                       </p>
                     </div>
                     <div className="rounded-2xl bg-white/5 p-4 backdrop-blur-sm">
-                      <p className="font-semibold text-white">3. Save & Download</p>
+                      <p className="font-semibold text-white">3. Save & Preview</p>
                       <p className="mt-1 text-xs text-slate-300">
-                        Export your cleaned or combined PDF instantly with zero server uploads.
+                        Export your cleaned or merged PDF instantly, preview in a new tab, or download locally.
                       </p>
                     </div>
                   </div>
@@ -948,11 +1126,15 @@ export default function PdfMerger() {
                     </li>
                     <li className="flex items-start gap-2">
                       <span className="text-emerald-500 font-bold">✓</span>
-                      <span><strong>Visual Page Removal:</strong> See all pages as cards and click to delete unwanted pages.</span>
+                      <span><strong>Visual Page Removal & Rotation:</strong> Rotate scanned pages by 90° and delete unwanted pages.</span>
                     </li>
                     <li className="flex items-start gap-2">
                       <span className="text-emerald-500 font-bold">✓</span>
-                      <span><strong>Single & Multi File:</strong> Delete pages from 1 PDF or merge several into 1.</span>
+                      <span><strong>Drag & Drop Reordering:</strong> Drag document cards into your preferred sequence.</span>
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <span className="text-emerald-500 font-bold">✓</span>
+                      <span><strong>Single & Multi File:</strong> Delete/rotate pages on 1 PDF or merge several into 1.</span>
                     </li>
                   </ul>
 
@@ -971,16 +1153,18 @@ export default function PdfMerger() {
                   )}
 
                   {downloadUrl && (
-                    <button
-                      type="button"
-                      onClick={() => downloadPdf(downloadUrl, downloadName)}
-                      className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white px-5 py-3 text-sm font-bold text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 cursor-pointer"
-                    >
-                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                      </svg>
-                      Download Again
-                    </button>
+                    <div className="mt-4 flex flex-col gap-2">
+                      <button
+                        type="button"
+                        onClick={() => downloadPdf(downloadUrl, downloadName)}
+                        className="inline-flex w-full items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white px-5 py-3 text-sm font-bold text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 cursor-pointer"
+                      >
+                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                        </svg>
+                        Download Again
+                      </button>
+                    </div>
                   )}
                 </div>
               </aside>
@@ -1011,7 +1195,7 @@ export default function PdfMerger() {
                   </h3>
                 </div>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  Click any page to toggle deletion. Excluded pages turn red and won&apos;t appear in your output.
+                  Click any page to toggle deletion. Click ↻ to rotate orientation by 90°. Excluded pages turn red and won&apos;t appear in your output.
                 </p>
               </div>
               <button
@@ -1043,7 +1227,7 @@ export default function PdfMerger() {
                 })()}
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                 <button
                   type="button"
                   onClick={() => includeAllPages(currentManagingEntry.id)}
@@ -1058,6 +1242,30 @@ export default function PdfMerger() {
                 >
                   ⚡ Invert
                 </button>
+                <button
+                  type="button"
+                  onClick={() => keepOddPages(currentManagingEntry.id)}
+                  title="Include only odd numbered pages (1, 3, 5...)"
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 shadow-xs hover:bg-slate-50 cursor-pointer"
+                >
+                  Odd Only
+                </button>
+                <button
+                  type="button"
+                  onClick={() => keepEvenPages(currentManagingEntry.id)}
+                  title="Include only even numbered pages (2, 4, 6...)"
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 shadow-xs hover:bg-slate-50 cursor-pointer"
+                >
+                  Even Only
+                </button>
+                <button
+                  type="button"
+                  onClick={() => rotateAllPages(currentManagingEntry.id)}
+                  title="Rotate all pages 90° clockwise"
+                  className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-bold text-amber-900 shadow-xs hover:bg-amber-100 cursor-pointer"
+                >
+                  ↻ Rotate All 90°
+                </button>
 
                 {/* Quick Exclude Input */}
                 <form
@@ -1071,12 +1279,12 @@ export default function PdfMerger() {
                     type="text"
                     value={quickExcludeInput}
                     onChange={(e) => setQuickExcludeInput(e.target.value)}
-                    placeholder="Delete pages: e.g. 2, 4-5"
-                    className="w-36 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-800 focus:border-rose-400 focus:outline-none"
+                    placeholder="Delete: 2, 4-5"
+                    className="w-28 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-800 focus:border-rose-400 focus:outline-none"
                   />
                   <button
                     type="submit"
-                    className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                    className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-xs font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
                   >
                     Delete
                   </button>
@@ -1090,6 +1298,7 @@ export default function PdfMerger() {
                 {Array.from({ length: currentManagingEntry.pageCount }, (_, i) => i + 1).map((pageNum) => {
                   const isExcluded = (currentManagingEntry.excludedPages || []).includes(pageNum);
                   const thumb = currentManagingEntry.pageThumbnails?.[pageNum];
+                  const rotation = currentManagingEntry.pageRotations?.[pageNum] || 0;
 
                   return (
                     <div
@@ -1103,25 +1312,49 @@ export default function PdfMerger() {
                     >
                       {/* Page Label & Status Header */}
                       <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/80 px-2.5 py-1.5 text-xs">
-                        <span className="font-extrabold text-slate-800">Page {pageNum}</span>
-                        {isExcluded ? (
-                          <span className="rounded bg-rose-100 px-1.5 py-0.2 text-[10px] font-black uppercase tracking-wider text-rose-700">
-                            Deleted
-                          </span>
-                        ) : (
-                          <span className="rounded bg-emerald-100 px-1.5 py-0.2 text-[10px] font-black uppercase tracking-wider text-emerald-700">
-                            Included
-                          </span>
-                        )}
+                        <div className="flex items-center gap-1">
+                          <span className="font-extrabold text-slate-800">Page {pageNum}</span>
+                          {rotation > 0 && (
+                            <span className="rounded bg-sky-100 px-1 py-0.2 text-[9px] font-black text-sky-800">
+                              {rotation}°
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              rotatePage(currentManagingEntry.id, pageNum);
+                            }}
+                            title="Rotate 90° clockwise"
+                            className="flex h-5 w-5 items-center justify-center rounded bg-slate-200/70 text-slate-700 hover:bg-amber-100 hover:text-amber-800 cursor-pointer text-[11px]"
+                          >
+                            ↻
+                          </button>
+                          {isExcluded ? (
+                            <span className="rounded bg-rose-100 px-1.5 py-0.2 text-[10px] font-black uppercase tracking-wider text-rose-700">
+                              Deleted
+                            </span>
+                          ) : (
+                            <span className="rounded bg-emerald-100 px-1.5 py-0.2 text-[10px] font-black uppercase tracking-wider text-emerald-700">
+                              Included
+                            </span>
+                          )}
+                        </div>
                       </div>
 
-                      {/* Thumbnail Container */}
+                      {/* Thumbnail Container with CSS Rotation */}
                       <div className="relative flex aspect-[1/1.3] w-full items-center justify-center bg-slate-100/70 p-2 overflow-hidden">
                         {thumb ? (
                           // eslint-disable-next-line @next/next/no-img-element
                           <img
                             src={thumb}
                             alt={`Page ${pageNum}`}
+                            style={{
+                              transform: `rotate(${rotation}deg)`,
+                              transition: "transform 0.2s cubic-bezier(0.4, 0, 0.2, 1)",
+                            }}
                             className={`h-full w-full rounded object-contain transition ${
                               isExcluded ? "filter grayscale brightness-75 contrast-75" : ""
                             }`}
@@ -1188,7 +1421,7 @@ export default function PdfMerger() {
             {/* Modal Footer */}
             <div className="flex items-center justify-between border-t border-slate-100 bg-white px-5 py-3.5 sm:px-6">
               <span className="text-xs text-slate-500 hidden sm:inline">
-                All page deletions update your document instantly.
+                All page deletions and rotations update your document instantly.
               </span>
               <button
                 type="button"
