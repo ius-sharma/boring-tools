@@ -118,10 +118,11 @@ async function fetchPlatformStats(platform, username, token) {
       maxPosts: 12
     };
   } else if (platform === "youtube") {
-    actorName = "apify~youtube-scraper";
+    actorName = "johnvc~youtube-shorts-api";
     runInput = {
-      startUrls: [{ url: `https://www.youtube.com/@${username}` }],
-      maxResults: 12
+      channels: [username],
+      maxResultsShorts: 12,
+      sortChannelShortsBy: "NEWEST"
     };
   } else if (platform === "tiktok") {
     actorName = "clockworks~tiktok-scraper";
@@ -144,76 +145,34 @@ async function fetchPlatformStats(platform, username, token) {
     throw new Error(`Platform ${platform} is not supported for live fetch.`);
   }
 
-  let runRes;
-  try {
-    runRes = await fetch(`https://api.apify.com/v2/acts/${actorName}/runs?token=${token}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(runInput)
-    });
-  } catch {
-    throw new Error(`Live fetch failed: Connection to Apify failed. Check your internet connection.`);
-  }
-
-  if (!runRes.ok) {
-    throw new Error(`Live fetch failed: Apify API rate limit exceeded or invalid token. Please use Manual Mode.`);
-  }
-
-  const runData = await runRes.json();
-  const runId = runData?.data?.id;
-  const datasetId = runData?.data?.defaultDatasetId;
-  if (!runId || !datasetId) {
-    throw new Error(`Live fetch failed: Failed to start scraper run. Please use Manual Mode.`);
-  }
-
-  let status = "RUNNING";
-  const startTime = Date.now();
-  const timeout = 90000;
-  while (status === "RUNNING" || status === "READY") {
-    if (Date.now() - startTime > timeout) {
-      throw new Error(`Live fetch failed: Scraping operation timed out. Please use Manual Mode.`);
+  let items = [];
+  let longFormItems = [];
+  if (platform === "youtube") {
+    // Two dedicated Actors run side by side: the Shorts tab (which also carries
+    // channel-wide stats) and the channel's long-form uploads. Either one is
+    // enough to resolve the channel.
+    const [shortsRun, longFormRun] = await Promise.allSettled([
+      runApifyActor(actorName, runInput, token),
+      runApifyActor(
+        "johnvc~YoutubeTranscripts",
+        { channel: [username], max_videos: 12, channel_transcripts: false, include_channel_description: true },
+        token
+      )
+    ]);
+    if (shortsRun.status === "rejected" && longFormRun.status === "rejected") {
+      throw shortsRun.reason;
     }
-    await new Promise((resolve) => setTimeout(resolve, 1500));
-    
-    let statusRes;
-    try {
-      statusRes = await fetch(`https://api.apify.com/v2/actor-runs/${runId}?token=${token}`);
-    } catch {
-      throw new Error(`Live fetch failed: Polling connection failed. Please use Manual Mode.`);
-    }
-
-    if (!statusRes.ok) {
-      throw new Error(`Live fetch failed: Error checking status. Please use Manual Mode.`);
-    }
-
-    const statusData = await statusRes.json();
-    status = statusData?.status || statusData?.data?.status;
-    if (status === "SUCCEEDED") {
-      break;
-    }
-    if (status === "FAILED" || status === "ABORTED" || status === "TIMED-OUT") {
-      throw new Error(`Live fetch failed: Apify job ended with status ${status}. Please use Manual Mode.`);
-    }
+    items = shortsRun.status === "fulfilled" ? shortsRun.value : [];
+    longFormItems = longFormRun.status === "fulfilled" ? longFormRun.value : [];
+  } else {
+    items = await runApifyActor(actorName, runInput, token);
   }
-
-  let itemsRes;
-  try {
-    itemsRes = await fetch(`https://api.apify.com/v2/datasets/${datasetId}/items?token=${token}`);
-  } catch {
-    throw new Error(`Live fetch failed: Error loading scraped items. Please use Manual Mode.`);
-  }
-
-  if (!itemsRes.ok) {
-    throw new Error(`Live fetch failed: Apify dataset read error. Please use Manual Mode.`);
-  }
-
-  const items = await itemsRes.json();
   try {
     await mkdir(DATA_DIR, { recursive: true });
     await appendFile(path.join(DATA_DIR, `debug_apify_${platform}_items.json`), JSON.stringify(items, null, 2), "utf8");
   } catch (e) {}
 
-  if (!items || items.length === 0) {
+  if ((!items || items.length === 0) && longFormItems.length === 0) {
     throw new Error(`${platform} profile not found, is private, or has no posts. Please use Manual Mode.`);
   }
 
@@ -242,30 +201,28 @@ async function fetchPlatformStats(platform, username, token) {
       postedAt: p.timestamp ?? null
     })).slice(0, 12);
   } else if (platform === "youtube") {
-    const first = items[0];
-    if (!first) {
+    const shorts = items.filter(i => !i.error);
+    const longForm = longFormItems.filter(i => i.result_type === "channel_video" && i.success);
+    if (shorts.length === 0 && longForm.length === 0) {
       throw new Error(`YouTube profile not found or has no videos. Please use Manual Mode.`);
     }
-    followers = first.numberOfSubscribers ?? first.subscribers ?? first.subscriberCount ?? first.channelSubscribers ?? null;
-    if (followers === null && first.channelInfo) {
-      followers = first.channelInfo.subscribers ?? first.channelInfo.subscriberCount ?? null;
-    }
-    if (followers === null) {
-      const withSubs = items.find(i => i.numberOfSubscribers != null || i.subscriberCount != null);
-      if (withSubs) {
-        followers = withSubs.numberOfSubscribers ?? withSubs.subscriberCount;
-      }
-    }
+    // Channel-wide stats come from the Shorts rows when the channel has Shorts,
+    // otherwise from the long-form listing.
+    const channel = shorts[0] ?? {};
+    const listing = longForm[0] ?? {};
+    followers = channel.numberOfSubscribers ?? listing.channel_subscribers ?? null;
     following = 0;
-    postsCount = first.channelVideosCount ?? first.videosCount ?? items.length;
-    isVerified = !!(first.verified ?? first.channelInfo?.verified);
-    bio = first.channelDescription ?? first.description ?? first.channelInfo?.description ?? "";
+    postsCount = channel.channelTotalVideos ?? shorts.length + longForm.length;
+    isVerified = !!(channel.isChannelVerified ?? listing.channel_is_verified);
+    bio = channel.channelDescription ?? listing.channel_description ?? "";
 
-    recentPosts = items.map(p => ({
-      likes: p.likes ?? p.likeCount ?? 0,
-      comments: p.commentsCount ?? p.commentCount ?? 0,
-      views: p.viewCount ?? p.views ?? p.likes ?? null,
-      postedAt: p.publishDate ?? p.date ?? null
+    // Engagement needs likes and comments, which only the Shorts rows carry, so
+    // long-form uploads are not mixed in with zeros.
+    recentPosts = shorts.map(p => ({
+      likes: p.likes ?? 0,
+      comments: p.commentsCount ?? 0,
+      views: p.viewCount ?? null,
+      postedAt: p.date ?? null
     })).slice(0, 12);
   } else if (platform === "tiktok") {
     const first = items[0];
@@ -335,6 +292,74 @@ async function fetchPlatformStats(platform, username, token) {
     bio,
     recentPosts
   };
+}
+
+// Start an Apify Actor run, wait for it, and return its dataset items.
+async function runApifyActor(actorName, runInput, token) {
+  let runRes;
+  try {
+    runRes = await fetch(`https://api.apify.com/v2/acts/${actorName}/runs?token=${token}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(runInput)
+    });
+  } catch {
+    throw new Error(`Live fetch failed: Connection to Apify failed. Check your internet connection.`);
+  }
+
+  if (!runRes.ok) {
+    throw new Error(`Live fetch failed: Apify API rate limit exceeded or invalid token. Please use Manual Mode.`);
+  }
+
+  const runData = await runRes.json();
+  const runId = runData?.data?.id;
+  const datasetId = runData?.data?.defaultDatasetId;
+  if (!runId || !datasetId) {
+    throw new Error(`Live fetch failed: Failed to start scraper run. Please use Manual Mode.`);
+  }
+
+  let status = "RUNNING";
+  const startTime = Date.now();
+  const timeout = 90000;
+  while (status === "RUNNING" || status === "READY") {
+    if (Date.now() - startTime > timeout) {
+      throw new Error(`Live fetch failed: Scraping operation timed out. Please use Manual Mode.`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    
+    let statusRes;
+    try {
+      statusRes = await fetch(`https://api.apify.com/v2/actor-runs/${runId}?token=${token}`);
+    } catch {
+      throw new Error(`Live fetch failed: Polling connection failed. Please use Manual Mode.`);
+    }
+
+    if (!statusRes.ok) {
+      throw new Error(`Live fetch failed: Error checking status. Please use Manual Mode.`);
+    }
+
+    const statusData = await statusRes.json();
+    status = statusData?.status || statusData?.data?.status;
+    if (status === "SUCCEEDED") {
+      break;
+    }
+    if (status === "FAILED" || status === "ABORTED" || status === "TIMED-OUT") {
+      throw new Error(`Live fetch failed: Apify job ended with status ${status}. Please use Manual Mode.`);
+    }
+  }
+
+  let itemsRes;
+  try {
+    itemsRes = await fetch(`https://api.apify.com/v2/datasets/${datasetId}/items?token=${token}`);
+  } catch {
+    throw new Error(`Live fetch failed: Error loading scraped items. Please use Manual Mode.`);
+  }
+
+  if (!itemsRes.ok) {
+    throw new Error(`Live fetch failed: Apify dataset read error. Please use Manual Mode.`);
+  }
+
+  return itemsRes.json();
 }
 
 // ─── Layer 2: Deterministic Metrics Engine ───
