@@ -16,6 +16,9 @@ export default function robots(): MetadataRoute.Robots {
           "/api/webhooks/",
           "/billing",
           "/payment-success",
+          "/go/",
+          "/ig",
+          "/api/ig-stats",
         ],
       },
       {
