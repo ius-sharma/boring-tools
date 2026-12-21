@@ -20,7 +20,7 @@
     "@upstash/redis": "^1.38.2",
     "@vercel/analytics": "^2.0.1",
     "instagram-url-direct": "^2.0.7",
-    "mammoth": "^1.12.0",
+    "mammoth": "^1.12.3",
     "marked": "^14.1.2",
     "next": "16.2.4",
     "pdf-lib": "^1.17.1",
